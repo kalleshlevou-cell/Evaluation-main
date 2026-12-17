@@ -7,6 +7,7 @@ const toMessageDto = (m) => {
 		sender: String(o.sender?._id || o.sender),
 		content: o.content || '',
 		attachments: o.attachments || [],
+		reactions: (o.reactions || []).map((r) => ({ user: String(r.user?._id || r.user), emoji: r.emoji })),
 		type: o.type || 'text',
 		status: o.status,
 		createdAt: o.createdAt,

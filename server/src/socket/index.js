@@ -5,7 +5,8 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, toggleReaction } = require('../services/messageService');
+const HttpError = require('../utils/httpError');
 
 const MAX_LENGTH = 4000;
 
@@ -17,11 +18,13 @@ const partnerIdsOf = async (userId) => {
 /**
  * Socket events (client -> server)
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   reactToMessage { chatId, messageId, emoji }  toggle/change/remove a reaction on a message
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageReactionUpdated { chatId, messageId, reactions }  reactions changed (to both people)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -88,6 +91,20 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
+
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const reactions = await toggleReaction({ chat, messageId: payload.messageId, userId: me, emoji: payload.emoji });
+				reply({ ok: true, reactions });
+			} catch (err) {
+				if (err instanceof HttpError && err.status < 500) return reply({ ok: false, error: err.message });
+				console.error('[socket] reactToMessage failed:', err.message);
+				reply({ ok: false, error: 'Could not update reaction' });
+			}
+		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open

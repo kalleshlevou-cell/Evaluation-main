@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageReaction, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -99,6 +99,11 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	useSocketEvent<{ chatId: string; messageId: string; reactions: MessageReaction[] }>('messageReactionUpdated', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -191,5 +196,48 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	const react = useCallback(
+		async (messageId: string, emoji: string) => {
+			if (!me) return;
+			const target = messagesRef.current.find((m) => m._id === messageId);
+			if (!target || target.status === 'sending' || target.status === 'failed') return;
+
+			const prevReactions = target.reactions || [];
+			const existing = prevReactions.find((r) => r.user === me);
+			const nextReactions =
+				existing?.emoji === emoji
+					? prevReactions.filter((r) => r.user !== me)
+					: [...prevReactions.filter((r) => r.user !== me), { user: me, emoji }];
+
+			const setReactions = (reactions: MessageReaction[]) => {
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
+			};
+
+			setReactions(nextReactions);
+
+			try {
+				if (socket?.connected) {
+					const res = await new Promise<{ ok: boolean; reactions?: MessageReaction[]; error?: string }>((resolve) => {
+						socket
+							.timeout(SEND_TIMEOUT_MS)
+							.emit('reactToMessage', { chatId, messageId, emoji }, (err: Error | null, ack?: { ok: boolean; reactions?: MessageReaction[]; error?: string }) => {
+								if (err) resolve({ ok: false, error: 'Request timed out' });
+								else resolve(ack ?? { ok: false, error: 'Could not update reaction' });
+							});
+					});
+					if (!res.ok) throw new Error(res.error || 'Could not update reaction');
+					if (res.reactions) setReactions(res.reactions);
+				} else {
+					const { data } = await api.put(`/messages/${chatId}/${messageId}/reactions`, { emoji });
+					if (data.reactions) setReactions(data.reactions);
+				}
+			} catch (err) {
+				setReactions(prevReactions);
+				toast.error(errorMessage(err, 'Could not update reaction'));
+			}
+		},
+		[chatId, me, socket]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react };
 };
