@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { SERVER_URL } from '~/lib/api';
+import { SERVER_URL, USE_LOCAL_DEMO } from '~/lib/api';
+import { createLocalSocket } from '~/lib/localStore';
 import { useAuth } from './AuthContext';
 
 interface SocketValue {
@@ -20,7 +21,9 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 
 	useEffect(() => {
 		if (!token || !user) return;
-		const s = io(SERVER_URL || undefined, { auth: { token }, transports: ['websocket', 'polling'] });
+		const s = USE_LOCAL_DEMO
+			? (createLocalSocket(token) as unknown as Socket)
+			: io(SERVER_URL || undefined, { auth: { token }, transports: ['websocket', 'polling'] });
 		s.on('connect', () => setConnected(true));
 		s.on('disconnect', () => setConnected(false));
 		s.on('onlineUsers', (ids: string[]) => setOnlineUsers(new Set(ids)));
